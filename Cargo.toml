@@ -1,0 +1,22 @@
+[package]
+name = "depfloy-queue"
+version = "0.1.0"
+edition = "2024"
+# laravel-rust 0.2.0 requires Rust 1.99; the E2E builds with exactly 1.99.1.
+rust-version = "1.99"
+license = "MIT"
+description = "Queue sizes and job outcomes from a Laravel Rust app, for the Depfloy queue manager."
+readme = "README.md"
+keywords = ["laravel", "queue", "depfloy", "monitoring"]
+categories = ["development-tools"]
+# Guard against an accidental `cargo publish`; remove when releasing.
+publish = false
+
+[dependencies]
+# Pre-1.0: the framework pins its own crates to the exact version, so every laravel-rust minor
+# needs a matching release of this crate. Tested: 0.2.0 (tests/e2e). Default features off so the
+# app's own feature choice (database driver, redis, sqs) is the only one.
+laravel-rust = { version = "0.2.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["time", "macros"] }

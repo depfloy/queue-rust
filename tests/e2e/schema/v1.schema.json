@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://depfloy.com/schemas/queues/v1.schema.json",
+  "title": "Depfloy Queues wire protocol v1: layer output",
+  "description": "What a language layer (php, rust, go) may emit: one snapshot line on stdout (section 1) or one job datagram (section 2), wire protocol v1 revision 3. Strict on purpose: an emitter that adds a field fails here. Receivers still ignore unknown fields. Canonical copy: depfloy-queue-php/protocol/v1.schema.json; the Go and Rust layers keep byte-identical copies.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/snapshot"
+    },
+    {
+      "$ref": "#/$defs/job"
+    }
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "connection": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "driver": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "nonNegativeInt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "runtime": {
+      "enum": [
+        "php",
+        "rust",
+        "go"
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "ts",
+        "runtime",
+        "layer_version",
+        "framework_version",
+        "queues"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "snapshot"
+        },
+        "ts": {
+          "$ref": "#/$defs/nonNegativeInt"
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        },
+        "layer_version": {
+          "$ref": "#/$defs/version"
+        },
+        "framework_version": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/version"
+            }
+          ]
+        },
+        "queues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/queueRow"
+          }
+        }
+      }
+    },
+    "queueRow": {
+      "type": "object",
+      "required": [
+        "connection",
+        "driver",
+        "queue",
+        "supported"
+      ],
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/connection"
+        },
+        "driver": {
+          "$ref": "#/$defs/driver"
+        },
+        "queue": {
+          "$ref": "#/$defs/name"
+        },
+        "supported": {
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": [
+            "pending",
+            "delayed",
+            "reserved"
+          ],
+          "properties": {
+            "connection": true,
+            "driver": true,
+            "queue": true,
+            "supported": {
+              "const": true
+            },
+            "pending": {
+              "$ref": "#/$defs/nonNegativeInt"
+            },
+            "delayed": {
+              "$ref": "#/$defs/nonNegativeInt"
+            },
+            "reserved": {
+              "$ref": "#/$defs/nonNegativeInt"
+            },
+            "oldest_pending_age_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "approximate": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "reason"
+          ],
+          "properties": {
+            "connection": true,
+            "driver": true,
+            "queue": true,
+            "supported": {
+              "const": false
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        }
+      ]
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "ts",
+        "runtime",
+        "connection",
+        "queue",
+        "job",
+        "outcome",
+        "duration_ms",
+        "attempt",
+        "pid"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "job"
+        },
+        "ts": {
+          "$ref": "#/$defs/nonNegativeInt"
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        },
+        "connection": {
+          "$ref": "#/$defs/connection"
+        },
+        "queue": {
+          "$ref": "#/$defs/name"
+        },
+        "job": {
+          "$ref": "#/$defs/name"
+        },
+        "outcome": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "released",
+            "discarded"
+          ]
+        },
+        "duration_ms": {
+          "$ref": "#/$defs/nonNegativeInt"
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wait_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "memory_peak_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "exception": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/name"
+            }
+          ]
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

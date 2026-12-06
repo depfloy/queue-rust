@@ -1,0 +1,4 @@
+v1.schema.json is a verbatim, read-only copy of the canonical
+depfloy-queue-php/protocol/v1.schema.json (wire protocol v1 revision 3, copied 2026-12-05),
+sha256 274cb286103073b385306e5e661976d72c95183d03d4007d3570d467da4c6a7e.
+Do not edit here; update it in the PHP repo and copy it again.
