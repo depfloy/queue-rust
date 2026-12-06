@@ -7,6 +7,7 @@ rust-version = "1.99"
 license = "MIT"
 description = "Queue sizes and job outcomes from a Laravel Rust app, for the Depfloy queue manager."
 readme = "README.md"
+repository = "https://github.com/depfloy/queue-rust"
 keywords = ["laravel", "queue", "depfloy", "monitoring"]
 categories = ["development-tools"]
 # Guard against an accidental `cargo publish`; remove when releasing.
