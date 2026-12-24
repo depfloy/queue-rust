@@ -1,8 +1,8 @@
 //! The only module that names Laravel Rust APIs.
 //!
 //! `laravel-rust` is pre-1.0 and may rename things in any minor release, so every framework type,
-//! function, macro and event this crate uses is in this file. The rest of the crate (`protocol`,
-//! `sender`, `watch`) is plain Rust. Tested against laravel-rust 0.2.0.
+//! function, macro and event this crate uses is in this file. The rest of the crate (`failed`,
+//! `protocol`, `sender`, `watch`) is plain Rust. Tested against laravel-rust 0.2.0.
 //!
 //! Framework facts this module relies on (laravel-rust 0.2.0):
 //! - `ServiceProvider::config` gets the app's `Env` (process environment plus `.env`), so the two
@@ -12,6 +12,9 @@
 //!   listener. The error's type is kept from the first and attached to the second.
 //! - `QueueManager::sizes` returns all-zero sizes for `sync`/`discard`, `None` for drivers that
 //!   can't count, and estimates (`approximate`) on SQS.
+//! - The failed job store and `QueueManager::push` are private. `failed_jobs` has the columns id,
+//!   job_id, connection, queue, payload, error and failed_at; `queue:retry` pushes a job and then
+//!   deletes its row. This module reads the table and runs the app's own `queue:retry`.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -28,6 +31,7 @@ use laravel::queue::events::{JobFailed, JobOutcome, JobProcessed};
 use laravel::queue::{JobId, QueueManager, QueueSizes};
 use laravel::time::Timestamp;
 
+use crate::failed::{self, Filter, Record, Row, Store, Unavailable};
 use crate::protocol::{Counts, JobEvent, Outcome, Snapshot, SnapshotRow};
 use crate::sender;
 use crate::watch::{self, Target};
@@ -41,7 +45,7 @@ const SIZES_TIMEOUT: Duration = Duration::from_secs(5);
 /// Upper bound for error types kept between `JobFailed` and `JobProcessed`.
 const MAX_PENDING_FAILURES: usize = 1024;
 
-/// Registers the `depfloy:queue-stats` command and the job listeners.
+/// Registers the `depfloy:queue-stats` and `depfloy:queue-failed` commands and the job listeners.
 ///
 /// ```ignore
 /// laravel::Application::configure()
@@ -66,7 +70,7 @@ impl ServiceProvider for DepfloyQueueServiceProvider {
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.commands().add::<QueueStats>();
+        app.commands().add::<QueueStats>().add::<QueueFailed>();
         app.events().listen(on_job_failed).listen(on_job_processed);
     }
 }
@@ -276,4 +280,280 @@ fn print_snapshot(rows: Vec<SnapshotRow>) -> bool {
 /// Diagnostics go to stderr only; stdout carries protocol lines.
 fn diagnostic(message: &str) {
     let _ = writeln!(std::io::stderr(), "depfloy:queue-stats: {message}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Failed jobs command
+// ---------------------------------------------------------------------------------------------
+
+/// List, show, retry or forget failed jobs for Depfloy, as one JSON line.
+///
+/// list [--limit=50] [--before=CURSOR] [--job=NAME] [--queue=NAME] [--connection=NAME]
+/// [--since=UNIX] [--until=UNIX]; show ID [--payload]; retry ID... or --job=NAME;
+/// forget ID... or --job=NAME
+#[derive(clap::Parser)]
+#[command(name = "depfloy:queue-failed")]
+pub struct QueueFailed {
+    /// The action, its ids and its options.
+    // Taken raw and parsed in `failed`, so that a mistake is answered with JSON and not clap's text.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ACTION")]
+    arguments: Vec<String>,
+}
+
+#[laravel::console::command]
+impl QueueFailed {
+    async fn handle(self) -> laravel::Result<u8> {
+        // The console's own options land in the raw list when they come after the action.
+        let arguments: Vec<String> = self
+            .arguments
+            .into_iter()
+            .filter(|argument| !matches!(argument.as_str(), "--no-interaction" | "-n" | "--quiet" | "-q"))
+            .collect();
+        let reply = failed::run(&FailedTable::new(), &arguments).await;
+        if let Ok(line) = serde_json::to_string(&reply) {
+            let mut stdout = std::io::stdout().lock();
+            let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+        }
+
+        Ok(reply.exit_code())
+    }
+}
+
+/// Why this connection can't take a job back, if it can't.
+#[cfg(feature = "database")]
+fn connection_refusal(name: &str) -> Option<&'static str> {
+    let config = laravel::config();
+    let Some(connection) = config.queue.connections.get(name) else {
+        return Some("connection is not configured");
+    };
+    // `queue:retry` runs a sync job inside the command and drops a discarded one.
+    matches!(connection.driver(), "sync" | "null" | "discard").then_some("connection keeps no jobs")
+}
+
+#[cfg(feature = "database")]
+use database::FailedTable;
+
+#[cfg(feature = "database")]
+mod database {
+    use laravel::config::queue::FailedJobs;
+    use laravel::db::{self, Builder, col};
+    use laravel::time::Timestamp;
+
+    use super::{Filter, Record, Row, Store, Unavailable, connection_refusal, failed};
+
+    /// Characters of a payload that surely hold its version, id and job name. The same number is
+    /// written out in the query of `scan`: PostgreSQL has no `substr` for a bound `bigint`.
+    const HEAD_CHARS: usize = 1024;
+
+    /// The table `config.queue.failed` names, or `None` when failed jobs are discarded.
+    pub(super) struct FailedTable(Option<Place>);
+
+    struct Place {
+        connection: Option<String>,
+        table: String,
+    }
+
+    impl FailedTable {
+        pub(super) fn new() -> Self {
+            Self(match &laravel::config().queue.failed {
+                FailedJobs::Database(jobs) => Some(Place {
+                    connection: jobs.connection.clone(),
+                    table: jobs.table.clone(),
+                }),
+                _ => None,
+            })
+        }
+
+        /// Reads go to the primary: a replica may not have a row that was just written or deleted.
+        fn query(&self) -> Result<Builder, Unavailable> {
+            let place = self.0.as_ref().ok_or(Unavailable)?;
+            let connection = match &place.connection {
+                Some(name) => db::connection(name),
+                None => db::default_connection(),
+            };
+
+            Ok(connection.map_err(unavailable)?.table(place.table.as_str()).use_write_connection())
+        }
+    }
+
+    /// Only the error's type goes to stderr: its text can hold hosts, paths and SQL.
+    fn unavailable(error: laravel::Error) -> Unavailable {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), "depfloy:queue-failed: {}", error.type_name());
+        Unavailable
+    }
+
+    impl Store for FailedTable {
+        fn unsupported(&self) -> Option<&'static str> {
+            self.0.is_none().then_some(failed::NOT_KEPT)
+        }
+
+        async fn scan(
+            &self,
+            filter: &Filter,
+            after: Option<i64>,
+            newest_first: bool,
+            limit: usize,
+        ) -> Result<Vec<Row>, Unavailable> {
+            let id = || col("id");
+            let second = |unix: i64| Timestamp::from_second(unix).unwrap_or(Timestamp::MAX);
+            let query = self
+                .query()?
+                .select(["id", "job_id", "connection", "queue", "failed_at"])
+                .add_select([db::raw!("substr(payload, 1, 1024)").alias("payload_head")])
+                .filter(after.map(|row| if newest_first { id().lt(row) } else { id().gt(row) }))
+                .filter(filter.queue.as_deref().map(|queue| col("queue").eq(queue)))
+                .filter(filter.connection.as_deref().map(|name| col("connection").eq(name)))
+                .filter(filter.since.map(|since| col("failed_at").ge(second(since))))
+                // failed_at can hold fractions of the last second.
+                .filter(filter.until.map(|until| col("failed_at").lt(second(until.saturating_add(1)))))
+                .filter(filter.job.as_deref().map(|job| {
+                    // Without the closing quote, because a listed name may be a cut one.
+                    let name = serde_json::to_string(job).unwrap_or_default();
+                    col("payload").contains(name.strip_suffix('"').unwrap_or(&name))
+                }))
+                .order_by(if newest_first { id().desc() } else { id().asc() })
+                .limit(limit as u64);
+            let rows: Vec<(i64, String, String, String, Timestamp, String)> =
+                query.get().await.map_err(unavailable)?;
+
+            let mut found = Vec::with_capacity(rows.len());
+            for (row, id, connection, queue, failed_at, head) in rows {
+                let job = match failed::payload_head_job(&head) {
+                    Some(job) => Some(job),
+                    None if head.chars().count() < HEAD_CHARS => failed::payload_job(&head),
+                    // Written in another key order: read this one payload.
+                    None => {
+                        let payload: Option<String> = self
+                            .query()?
+                            .filter(col("id").eq(row))
+                            .value("payload")
+                            .await
+                            .map_err(unavailable)?;
+                        payload.as_deref().and_then(failed::payload_job)
+                    }
+                };
+                found.push(Row {
+                    row,
+                    id,
+                    job,
+                    connection,
+                    queue,
+                    failed_at: failed_at.as_second(),
+                });
+            }
+
+            Ok(found)
+        }
+
+        async fn find(&self, id: &str) -> Result<Option<Record>, Unavailable> {
+            let found: Option<(i64, String, String, String, Timestamp, String, String)> = self
+                .query()?
+                .select(["id", "job_id", "connection", "queue", "failed_at", "payload", "error"])
+                .filter(col("job_id").eq(id))
+                .first()
+                .await
+                .map_err(unavailable)?;
+
+            // MySQL compares text without case and trailing spaces.
+            Ok(found.filter(|found| found.1 == id).map(
+                |(row, id, connection, queue, failed_at, payload, error)| Record {
+                    row: Row {
+                        row,
+                        id,
+                        job: failed::payload_job(&payload),
+                        connection,
+                        queue,
+                        failed_at: failed_at.as_second(),
+                    },
+                    payload,
+                    error,
+                },
+            ))
+        }
+
+        async fn forget(&self, id: &str) -> Result<bool, Unavailable> {
+            let deleted = self
+                .query()?
+                .filter(col("job_id").eq(id))
+                .delete()
+                .await
+                .map_err(unavailable)?;
+
+            Ok(deleted > 0)
+        }
+
+        fn refusal(&self, record: &Record) -> Option<&'static str> {
+            connection_refusal(&record.row.connection).or_else(|| {
+                record
+                    .row
+                    .job
+                    .is_none()
+                    .then_some("payload cannot be read")
+            })
+        }
+
+        /// The framework has no public way to push a stored payload, so its own command does it, in
+        /// this app's binary, directory and environment. Its text output is not for our reader; the
+        /// caller looks at the rows afterwards.
+        async fn requeue(&self, ids: &[String]) {
+            use std::process::Stdio;
+            let Ok(binary) = std::env::current_exe() else {
+                return;
+            };
+            let _ = tokio::process::Command::new(binary)
+                .arg("queue:retry")
+                .args(ids)
+                .arg("--no-interaction")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
+
+        async fn has_row(&self, row: i64) -> Result<bool, Unavailable> {
+            self.query()?.filter(col("id").eq(row)).exists().await.map_err(unavailable)
+        }
+    }
+}
+
+/// Without the `database` feature there is no public way to see failed jobs.
+#[cfg(not(feature = "database"))]
+struct FailedTable;
+
+#[cfg(not(feature = "database"))]
+impl FailedTable {
+    fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(not(feature = "database"))]
+impl Store for FailedTable {
+    fn unsupported(&self) -> Option<&'static str> {
+        Some("store cannot be listed")
+    }
+
+    async fn scan(&self, _: &Filter, _: Option<i64>, _: bool, _: usize) -> Result<Vec<Row>, Unavailable> {
+        Err(Unavailable)
+    }
+
+    async fn find(&self, _: &str) -> Result<Option<Record>, Unavailable> {
+        Err(Unavailable)
+    }
+
+    async fn forget(&self, _: &str) -> Result<bool, Unavailable> {
+        Err(Unavailable)
+    }
+
+    fn refusal(&self, _: &Record) -> Option<&'static str> {
+        None
+    }
+
+    async fn requeue(&self, _: &[String]) {}
+
+    async fn has_row(&self, _: i64) -> Result<bool, Unavailable> {
+        Err(Unavailable)
+    }
 }

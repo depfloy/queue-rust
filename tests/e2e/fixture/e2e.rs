@@ -111,10 +111,74 @@ impl E2eLongName {
     }
 }
 
+/// Whether the test has "fixed" the cause of the failures below.
+fn fixed() -> bool {
+    std::path::Path::new("storage/e2e-fixed").exists()
+}
+
+/// Fails until `storage/e2e-fixed` exists.
+#[derive(Queueable)]
+pub struct E2eFixable {
+    pub secret: String,
+}
+
+#[job(tries = 1)]
+impl E2eFixable {
+    async fn handle(self) -> laravel::Result<()> {
+        if !fixed() {
+            return Err(E2eBoom(format!("SECRET-ERROR-MARKER {}", self.secret)).into());
+        }
+        ran("fixable");
+        Ok(())
+    }
+}
+
+/// Its name starts with another job's name.
+#[derive(Queueable)]
+pub struct E2eFixableTwo {
+    pub secret: String,
+}
+
+#[job(tries = 1)]
+impl E2eFixableTwo {
+    async fn handle(self) -> laravel::Result<()> {
+        if !fixed() {
+            return Err(E2eBoom(format!("SECRET-ERROR-MARKER {}", self.secret)).into());
+        }
+        ran("fixable-two");
+        Ok(())
+    }
+}
+
+/// Error text and payload over the `show` limits, with multi-byte characters.
+#[derive(Queueable)]
+pub struct E2eBig {
+    pub secret: String,
+    pub padding: String,
+}
+
+#[job(tries = 1)]
+impl E2eBig {
+    async fn handle(self) -> laravel::Result<()> {
+        Err(E2eBoom("a\u{e9}".repeat(15_000)).into())
+    }
+}
+
+/// Lets a check run the app with `E2E_DISCARD=1`, as an app that keeps no failed jobs.
+pub struct E2eProvider;
+
+impl laravel::foundation::ServiceProvider for E2eProvider {
+    fn config(&self, config: &mut laravel::config::Config, env: &laravel::config::Env) {
+        if env.get::<String>("E2E_DISCARD").is_some() {
+            config.queue.failed = laravel::config::queue::FailedJobs::Discard;
+        }
+    }
+}
+
 /// Dispatch E2E jobs.
 #[command("e2e:dispatch")]
 pub async fn dispatch_jobs(
-    /// succeeds | flaky | fails | releases | deletes | long
+    /// succeeds | flaky | fails | releases | deletes | long | fixable | fixable-two | big
     kind: String,
     #[arg(long, default_value_t = 1)] count: u32,
     #[arg(long)] connection: Option<String>,
@@ -147,6 +211,12 @@ pub async fn dispatch_jobs(
             "releases" => send!(E2eReleases { secret }),
             "deletes" => send!(E2eDeletes { secret }),
             "long" => send!(E2eLongName { secret }),
+            "fixable" => send!(E2eFixable { secret }),
+            "fixable-two" => send!(E2eFixableTwo { secret }),
+            "big" => send!(E2eBig {
+                secret,
+                padding: "a\u{e9}".repeat(70_000)
+            }),
             other => return Err(E2eBoom(format!("unknown kind {other}")).into()),
         }
     }

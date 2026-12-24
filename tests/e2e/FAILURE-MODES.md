@@ -91,7 +91,7 @@ public query builder and retries by running the app's own `queue:retry`.
 | Q-n | Failed jobs are discarded: reported as empty. | `Q10` app configured with `FailedJobs::Discard` |
 | Q-o | Store down: driver text with host or path in the output, or an empty list. | `Q10` missing table and a corrupt database file at a marked path |
 | Q-p | The `database` feature this command needs breaks an app built without it. | `F1` the crate also compiles with `--no-default-features`. Running such an app is **not covered** |
-| Q-q | SQL differs on PostgreSQL or MySQL. | **not covered**: the E2E app is built for SQLite; the queries use the framework's builder plus `substr()` |
+| Q-q | SQL differs on PostgreSQL or MySQL. | `Q1`-`Q5` run on SQLite, PostgreSQL and MySQL containers. MariaDB is **not covered** |
 
 ## E2E harness itself
 
