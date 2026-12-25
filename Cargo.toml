@@ -10,8 +10,10 @@ readme = "README.md"
 repository = "https://github.com/depfloy/queue-rust"
 keywords = ["laravel", "queue", "depfloy", "monitoring"]
 categories = ["development-tools"]
-# Guard against an accidental `cargo publish`; remove when releasing.
-publish = false
+
+# docs.rs builds the crate alone, without an app that picks a database driver.
+[package.metadata.docs.rs]
+no-default-features = true
 
 [features]
 default = ["database"]
