@@ -20,6 +20,10 @@ Application::configure()
     // ... your existing calls
 ```
 
+An app without a database (no `database-*` feature of `laravel-rust`) needs
+`cargo add depfloy-queue --no-default-features`; the default `database` feature does not compile
+there. `depfloy:queue-failed` then answers that failed jobs cannot be listed.
+
 Deploy. Nothing else is configured in the app; Depfloy sets the environment variables below.
 
 ## What it adds
@@ -28,9 +32,41 @@ Deploy. Nothing else is configured in the app; Depfloy sets the environment vari
   delayed and reserved counts and the age of the oldest pending job; `--interval=N` prints one
   every N seconds until stopped. It reads the default connection's default queue, plus the
   queues in `DEPFLOY_QUEUE_WATCH` or `--queues` (`connection:queue,connection:queue`).
+- A console command, `depfloy:queue-failed`, that lists, shows, retries and forgets failed jobs. See
+  below.
 - A job listener. After every job attempt the worker process sends one datagram to the unix socket
   in `DEPFLOY_QUEUE_SOCKET`. When that variable is not set, the listener does nothing. The send never
   waits: if the socket is missing or full, the event is dropped and the job carries on.
+
+## The failed jobs command
+
+```shell
+app depfloy:queue-failed list --limit=50 --job=app::jobs::SendInvoice --since=1764950400
+app depfloy:queue-failed show <id> [--payload]
+app depfloy:queue-failed retry <id> <id>
+app depfloy:queue-failed forget --job=app::jobs::SendInvoice
+```
+
+It runs only when someone calls it, and prints one JSON line
+(`tests/e2e/schema/failed-v1.schema.json`).
+
+- `list` is newest first and takes `--limit` (1-200, default 50), `--before` (the `next` value of
+  the previous page), `--job`, `--queue`, `--connection`, `--since` and `--until` (unix seconds,
+  inclusive). It never prints the error text or the payload.
+- `show` adds the error text as `message` (up to 4 KB). The payload (up to 64 KB) comes only with
+  `--payload`.
+- `exception` and `trace` are always `null`: Laravel Rust stores only the error's text with a failed
+  job, not its type or a stack trace.
+- `retry` starts the app's own `queue:retry` as a child process, which puts each job on its own
+  connection and queue and then deletes the record. A job that was not queued keeps its record and
+  is reported in `failed`; run `queue:retry` by hand to see the reason. Connections that hold no
+  jobs (`sync`, `null`, `discard`) are refused.
+- `--job` with `retry` or `forget` handles up to 1000 jobs per call, oldest first; `"more": true`
+  means some are left.
+- Ids that do not exist are returned in `missing`. Wrong arguments, an unknown id in `show` and an
+  unreachable database print `{"type":"error"}` and exit with 1.
+
+When the app discards failed jobs, `list` answers `"supported": false`.
 
 ## What is sent
 
@@ -49,6 +85,8 @@ estimates (SQS). A queue that can't be measured gets a short fixed reason (`time
 
 Job payloads, job fields or arguments, error messages, stack traces, and anything from `.env`.
 Error types are reported only for jobs that failed for good; retried attempts carry no error.
+This is about snapshots and datagrams: `depfloy:queue-failed show` prints one job's error text, and
+its payload with `--payload`, to whoever runs it.
 
 Everything goes to a local unix socket or to stdout of a process Depfloy runs on the same server.
 This crate makes no network calls.
@@ -71,7 +109,7 @@ This crate makes no network calls.
 ## Testing
 
 `tests/e2e/run.sh` builds a real Laravel Rust app in Docker with this crate installed, runs it
-against SQLite and Redis, and writes a log to `tests/e2e/results/`. See
+against SQLite and Redis (the failed jobs command also against PostgreSQL and MySQL), and writes a log to `tests/e2e/results/`. See
 `tests/e2e/FAILURE-MODES.md` for what it checks. `tests/e2e/run.sh --purge` removes the cache
 volumes and image it keeps between runs.
 

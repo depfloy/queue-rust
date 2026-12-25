@@ -67,6 +67,32 @@ or a local SQS emulator; mapped from `QueueSizes.approximate` directly, reported
 | D-t | Unreadable payloads emit nothing. | **Known gap in the contract**, not tested |
 | D-u | `sync` connection / `dispatch_sync` emit no events. | Framework behaviour, documented, not tested |
 
+## Failed jobs command (`depfloy:queue-failed`)
+
+Laravel Rust 0.2.0 stores one text per failed job (`error.to_string()`): no type name, no trace.
+Its failed job store and `QueueManager::push` are private, so this crate reads the table through the
+public query builder and retries by running the app's own `queue:retry`.
+
+| # | Failure | Check |
+| -- | -- | -- |
+| Q-a | The error text or the payload leaks into `list`, for example by filling `exception` from the text. | `Q9` markers absent from every `list` line; the schema forbids extra keys; `exception` is `null` |
+| Q-b | Paging skips or repeats a job when rows are added or removed between two pages. | `Q3` a new failure and a delete of the cursor's own job between pages |
+| Q-c | A filter is ignored or applied after paging; `--job` matches a prefix, another case (the builder's `contains` ignores case), or text in the payload. | `Q2` each filter, all together, prefix, lower case, payload marker |
+| Q-d | `list` or `--job` reads every payload; a large table exhausts memory. | `Q8` 20,000 rows with 20 KB payloads, peak RSS under 150 MB |
+| Q-e | `failed_at`, `--since`, `--until` in the wrong unit or timezone, boundaries exclusive. | `Q1`, `Q2` with `TZ=Asia/Tokyo` |
+| Q-f | `show` prints the payload without `--payload`; long values cut inside a character. | `Q4` |
+| Q-g | `queue:retry` is started with the wrong binary, directory or environment, or its text reaches our stdout. | `Q5` retry works and stdout is one JSON line |
+| Q-h | `queue:retry` fails for some ids and only says so in text: a job reported as done that was not queued. | `Q6` unreachable Redis and an unreadable payload: the record is still there, so it is in `failed` |
+| Q-i | A retried job that fails again at once has a new record with the same id and looks "not retried". | `Q5` retry with a worker running: compared by row number, reported as done |
+| Q-j | Retry on `sync` runs the job inside the command, on `discard` drops it; the record is deleted either way. | `Q6` refused, record kept |
+| Q-k | Unknown id reported as done; the same id twice queued twice; wrong connection or queue. | `Q5` |
+| Q-l | Bulk is unbounded, or `--job=`, `all`, or no target acts on everything. | `Q7` arguments, `Q8` 1,001 rows |
+| Q-m | Bad arguments answered with clap's text and exit 2. | `Q7` JSON for unknown options and missing values too: the command parses its own arguments |
+| Q-n | Failed jobs are discarded: reported as empty. | `Q10` app configured with `FailedJobs::Discard` |
+| Q-o | Store down: driver text with host or path in the output, or an empty list. | `Q10` missing table and a corrupt database file at a marked path |
+| Q-p | The `database` feature this command needs breaks an app built without it. | `F1` the crate also compiles with `--no-default-features`. Running such an app is **not covered** |
+| Q-q | SQL differs on PostgreSQL or MySQL. | `Q1`-`Q5` run on SQLite, PostgreSQL and MySQL containers. MariaDB is **not covered** |
+
 ## E2E harness itself
 
 | # | Failure | Check |

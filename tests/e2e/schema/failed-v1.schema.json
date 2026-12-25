@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://depfloy.com/schemas/queues/failed-v1.schema.json",
+  "title": "Depfloy Queues v1: depfloy:queue-failed output",
+  "description": "The single line `depfloy:queue-failed` prints on stdout. Strict on purpose: a layer that adds a field fails here. Canonical copy: depfloy-queue-php/protocol/failed-v1.schema.json; the Go and Rust layers keep byte-identical copies.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/list"
+    },
+    {
+      "$ref": "#/$defs/unsupported"
+    },
+    {
+      "$ref": "#/$defs/show"
+    },
+    {
+      "$ref": "#/$defs/result"
+    },
+    {
+      "$ref": "#/$defs/error"
+    }
+  ],
+  "$defs": {
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "supported",
+        "jobs",
+        "next"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "failed_jobs"
+        },
+        "supported": {
+          "const": true
+        },
+        "jobs": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/job"
+          }
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      }
+    },
+    "unsupported": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "supported",
+        "reason",
+        "jobs",
+        "next"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "failed_jobs"
+        },
+        "supported": {
+          "const": false
+        },
+        "reason": {
+          "enum": [
+            "not kept",
+            "store cannot be listed",
+            "store unavailable"
+          ]
+        },
+        "jobs": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "next": {
+          "type": "null"
+        }
+      }
+    },
+    "show": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "job"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "failed_job"
+        },
+        "job": {
+          "$ref": "#/$defs/detail"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "action",
+        "done",
+        "missing",
+        "failed"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "result"
+        },
+        "action": {
+          "enum": [
+            "retry",
+            "forget"
+          ]
+        },
+        "done": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "error"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "error": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
+              }
+            }
+          }
+        },
+        "more": {
+          "const": true,
+          "description": "Only with --job, and only when matching jobs are left."
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "type",
+        "error"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "type": {
+          "const": "error"
+        },
+        "error": {
+          "enum": [
+            "not found",
+            "invalid arguments",
+            "store unavailable"
+          ]
+        }
+      }
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "job",
+        "connection",
+        "queue",
+        "exception",
+        "failed_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The id the framework's own queue:retry accepts."
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "null when the stored payload names no job."
+        },
+        "connection": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "queue": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "exception": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Class or type name only. null when the store holds none (always in Rust and Go, whose frameworks store only the message)."
+        },
+        "failed_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Unix seconds."
+        }
+      }
+    },
+    "detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "job",
+        "connection",
+        "queue",
+        "exception",
+        "failed_at",
+        "message",
+        "trace"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The id the framework's own queue:retry accepts."
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "null when the stored payload names no job."
+        },
+        "connection": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "queue": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "exception": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Class or type name only. null when the store holds none (always in Rust and Go, whose frameworks store only the message)."
+        },
+        "failed_at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Unix seconds."
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "trace": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 65536
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "Only with --payload."
+        }
+      }
+    }
+  }
+}

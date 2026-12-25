@@ -2,6 +2,7 @@
 """Assertions for tests/e2e/inside.sh. Each sub-command prints one PASS/FAIL line and exits 0/1.
 
 check.py schema   ID FILE DEF                 every line validates against v1.schema.json $defs/DEF
+                                              (DEF failed: against failed-v1.schema.json)
 check.py rows     ID FILE EXPECTED_JSON       last snapshot line: exact row set and values
 check.py jobs     ID FILE EXPECTED_JSON PID CONNECTION QUEUE
                                               exact multiset of (job, outcome, attempt, exception)
@@ -13,6 +14,7 @@ import os
 import sys
 from collections import Counter
 
+FAILED_SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schema", "failed-v1.schema.json")
 SCHEMA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "schema", "v1.schema.json")
 JOB_KEYS = {"v", "type", "ts", "runtime", "connection", "queue", "job", "outcome",
             "duration_ms", "attempt", "exception", "pid"}
@@ -41,11 +43,12 @@ def parse(line):
 def cmd_schema(check_id, path, definition):
     import jsonschema
 
-    with open(SCHEMA) as handle:
+    with open(FAILED_SCHEMA if definition == "failed" else SCHEMA) as handle:
         schema = json.load(handle)
     sub = dict(schema)
-    sub.pop("oneOf", None)
-    sub["$ref"] = f"#/$defs/{definition}"
+    if definition != "failed":
+        sub.pop("oneOf", None)
+        sub["$ref"] = f"#/$defs/{definition}"
     validator = jsonschema.Draft202012Validator(sub)
     lines = raw_lines(path)
     errors = []

@@ -56,9 +56,9 @@ git remote add origin https://github.com/laravel/rust.git
 git fetch -q --depth 1 origin "$SKELETON_SHA" && git checkout -q FETCH_HEAD || abort F0 "fetch skeleton $SKELETON_SHA"
 log "skeleton: github.com/laravel/rust@$SKELETON_SHA"
 
-# SQLite per docs/installation.md; `sqs` dropped because no check uses it (saves compile time).
-sed -i 's/features = \["database-postgres", "redis", "sqs"\]/features = ["database-sqlite", "redis"]/' Cargo.toml
-grep -q '"database-sqlite", "redis"' Cargo.toml || abort F0 "switch skeleton to database-sqlite"
+# SQLite per docs/installation.md, the other two for the failed jobs checks; `sqs` dropped because no check uses it (saves compile time).
+sed -i 's/features = \["database-postgres", "redis", "sqs"\]/features = ["database-sqlite", "database-postgres", "database-mysql", "redis"]/' Cargo.toml
+grep -q '"database-sqlite", "database-postgres"' Cargo.toml || abort F0 "switch skeleton to database-sqlite"
 
 # Install the crate the documented way, then the one registration line in src/app.rs.
 cargo add -q --path "$SRC" >/dev/null 2>&1 || abort F1 "cargo add --path depfloy-queue"
@@ -73,6 +73,7 @@ needle = "    Application::configure()\n"
 assert needle in source, "Application::configure() not found"
 source = source.replace(needle, needle + "        .with_providers(|providers| {\n"
                         "            providers.add(depfloy_queue::DepfloyQueueServiceProvider);\n"
+                        "            providers.add(crate::e2e::E2eProvider); // test only\n"
                         "        })\n", 1)
 open(path, "w").write(source)
 PY
@@ -83,13 +84,20 @@ log "customer-visible changes to the skeleton:"
 git diff -- Cargo.toml src/app.rs | sed 's/^/    /' | tee -a "$RESULT_LOG" >/dev/null
 
 # The crate alone, with only its declared features (inside the app, Cargo unifies features).
+# laravel-rust 0.2.0 compiles its `database` feature only together with a driver, so one is named.
 rm -rf /work/crate && cp -r "$SRC" /work/crate && rm -rf /work/crate/target /work/crate/Cargo.lock
-if (cd /work/crate && cargo check --quiet 2>"$T/crate-check.err"); then
-  pass F1 "crate compiles on its own (default-features = false)"
+if (cd /work/crate && cargo check --quiet --features laravel-rust/database-sqlite 2>"$T/crate-check.err"); then
+  pass F1 "crate compiles on its own (with one database driver)"
   expect F1 "crate compiles without warnings" test ! -s "$T/crate-check.err"
 else
-  fail F1 "crate compiles on its own (default-features = false)"
+  fail F1 "crate compiles on its own (with one database driver)"
 fi
+if (cd /work/crate && cargo check --quiet --no-default-features 2>"$T/crate-check-nodb.err") && [[ ! -s "$T/crate-check-nodb.err" ]]; then
+  pass F1 "crate compiles without the database feature, no warnings"
+else
+  fail F1 "crate compiles without the database feature, no warnings"
+fi
+cat "$T/crate-check-nodb.err" >> "$T/crate-check.err"
 sed 's/^/    /' "$T/crate-check.err" | tee -a "$RESULT_LOG" >/dev/null
 log "building (cold build takes a few minutes; cached in volumes afterwards)"
 BUILD_START=$(date +%s)
@@ -131,6 +139,10 @@ stats() { # stats NAME args... -> $T/NAME.out, $T/NAME.err, returns exit code
   timeout 30 "$BIN" depfloy:queue-stats "$@" </dev/null >"$T/$name.out" 2>"$T/$name.err"
 }
 age_max() { echo $(( ($(date +%s) - $1 + 2) * 1000 )); }
+
+# shellcheck source=failed-jobs.sh
+. "$SRC/tests/e2e/failed-jobs.sh"
+[[ "${ONLY:-}" == failed ]] && finish
 
 # ---------------------------------------------------------------------------------------------
 # Snapshot command (§1)
